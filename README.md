@@ -48,14 +48,18 @@ claude mcp add -s user --transport http gef http://127.0.0.1:9779/mcp
 
 # 2) once per machine boot: start the broker and leave it running
 python3 broker.py
-
-# 3) in each gdb session (with gef loaded), attach:
-#    (gdb) source mcp.py
-gdb -nx -q <target> -ex "source /path/to/gef.py" -ex "source mcp.py"
 ```
 
-Then open Claude Code → `/mcp` shows `gef` connected. See **[INSTALL.md](INSTALL.md)**
+```gdb
+# 3) in your gef session, just source mcp.py at the gdb prompt:
+(gdb) source /path/to/mcp.py
+```
+
+That's it — open Claude Code → `/mcp` shows `gef` connected. See **[INSTALL.md](INSTALL.md)**
 for the full guide, environment variables, auto-start tips, and troubleshooting.
+
+> Starting gdb from scratch (no gef in your `.gdbinit`)? Load both at once:
+> `gdb -nx -q <target> -ex "source /path/to/gef.py" -ex "source /path/to/mcp.py"`
 
 ## Configuration (environment variables)
 

@@ -86,17 +86,17 @@ Thứ tự đúng: **broker chạy TRƯỚC khi mở Claude**. Nếu Claude mở
 broker → vào `/mcp` chọn `gef` → **Reconnect**.
 
 ### 3c. Trong mỗi phiên gdb, gắn vào broker
+Đã có gef chạy sẵn rồi thì chỉ cần **một dòng** ở prompt:
 ```gdb
-(gdb) source /đường/dẫn/gef/gef.py     # phải là gef, KHÔNG phải pwndbg
 (gdb) source /đường/dẫn/mcp.py
 ```
 Broker sẽ in `gdb attached`. Xong — AI điều khiển được, bạn vẫn gõ tay bình thường.
 
-Ví dụ debug nhanh một binary:
-```bash
-gdb -nx -q /bin/ls -ex "source $GEFPY" -ex "source $GEFMCP/mcp.py" -ex start
-```
-(`-nx` để bỏ qua `.gdbinit` đang load pwndbg.)
+> Mở gdb từ đầu (chưa load gef): nạp cả hai một lượt —
+> ```bash
+> gdb -nx -q <target> -ex "source /đường/dẫn/gef.py" -ex "source /đường/dẫn/mcp.py"
+> ```
+> (`-nx` để bỏ qua `.gdbinit` đang load pwndbg; phải load gef, KHÔNG phải pwndbg.)
 
 ---
 
