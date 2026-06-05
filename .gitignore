@@ -5,9 +5,10 @@ __pycache__/
 .venv/
 venv/
 
-# gef itself is a prerequisite, not part of this repo
+# gef/pwndbg are prerequisites, not part of this repo
 gef/
 gef.py
+pwndbg/
 
 # editor / OS
 .vscode/

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 #
-# mcp.py - GDB-side backend for gef-mcp. Source this inside a gdb session that
-#          has gef loaded; it attaches the session to the standalone broker so an
-#          AI agent (via Claude Code) can run gef/gdb commands, while you keep
-#          full interactive control of the same gdb prompt.
+# mcp.py - GDB-side backend for gdb-mcp. Source this inside a gdb session that has
+#          gef or pwndbg loaded (it auto-detects which); it attaches the session to
+#          the standalone broker so an AI agent (via Claude Code) can run any
+#          gef/pwndbg/gdb command, while you keep full interactive control of the
+#          same gdb prompt.
 #
 # Prerequisite: start the broker once, before opening Claude Code:
 #
@@ -19,10 +20,10 @@
 # works even while gdb sits idle at the prompt, so you never lose your prompt.
 #
 # Environment (must match the broker's settings):
-#       GEF_MCP_HOST         (default 127.0.0.1)
-#       GEF_MCP_PORT         (default 9779)         - only used in the banner text
-#       GEF_MCP_BACKEND_PORT (default PORT+1)       - gdb <-> broker channel
-#       GEF_MCP_TIMEOUT      (default 300)          - per-command timeout, seconds
+#       GDB_MCP_HOST         (default 127.0.0.1)
+#       GDB_MCP_PORT         (default 9779)         - only used in the banner text
+#       GDB_MCP_BACKEND_PORT (default PORT+1)       - gdb <-> broker channel
+#       GDB_MCP_TIMEOUT      (default 300)          - per-command timeout, seconds
 
 import json
 import os
@@ -32,10 +33,15 @@ import time
 
 import gdb
 
-HOST = os.environ.get("GEF_MCP_HOST", "127.0.0.1")
-PORT = int(os.environ.get("GEF_MCP_PORT", "9779"))
-BACKEND_PORT = int(os.environ.get("GEF_MCP_BACKEND_PORT", str(PORT + 1)))
-TIMEOUT = float(os.environ.get("GEF_MCP_TIMEOUT", "300"))
+HOST = os.environ.get("GDB_MCP_HOST", "127.0.0.1")
+PORT = int(os.environ.get("GDB_MCP_PORT", "9779"))
+BACKEND_PORT = int(os.environ.get("GDB_MCP_BACKEND_PORT", str(PORT + 1)))
+TIMEOUT = float(os.environ.get("GDB_MCP_TIMEOUT", "300"))
+
+# Which gdb extension is loaded: "gef", "pwndbg", or "gdb" (vanilla). Auto-detected
+# at source time unless GDB_MCP_PLUGIN forces it. The broker uses this to map the
+# `help` tool to the right catalog command.
+PLUGIN = os.environ.get("GDB_MCP_PLUGIN", "").strip().lower()
 
 def _run_on_gdb_main(command):
     """Run `command` on gdb's main thread (the gdb Python API must only be touched
@@ -69,18 +75,34 @@ def _run_on_gdb_main(command):
     return box["output"], None
 
 
+def _detect_plugin():
+    """Return the loaded extension: 'gef', 'pwndbg', or 'gdb'. Runs on the main
+    thread at source time."""
+    for name in ("gef", "pwndbg"):
+        try:
+            gdb.execute("help " + name, to_string=True)
+            return name
+        except gdb.error:
+            continue
+    return "gdb"
+
+
 def _setup_capture():
     """Make command output capturable. Runs on the main thread at source time."""
-    for cmd in ("set pagination off", "gef config gef.always_no_pager 1"):
+    try:
+        gdb.execute("set pagination off", to_string=True)  # universal
+    except gdb.error:
+        pass
+    if PLUGIN == "gef":
         try:
-            gdb.execute(cmd, to_string=True)
+            gdb.execute("gef config gef.always_no_pager 1", to_string=True)
         except gdb.error:
-            pass  # plain gdb / gef not loaded -> ignore
+            pass
 
 
 def _announce(msg):
     """Print a status line on gdb's main thread (thread-safe)."""
-    gdb.post_event(lambda: print("[gef-mcp] {}".format(msg)))
+    gdb.post_event(lambda: print("[gdb-mcp] {}".format(msg)))
 
 
 def _send(sock, obj):
@@ -88,13 +110,14 @@ def _send(sock, obj):
 
 
 def _connect():
-    """Connect to the broker's backend channel. Return the socket or None.
-    The broker registers us on accept, so no handshake frame is needed."""
+    """Connect to the broker's backend channel and report which extension is
+    loaded (so the broker can map `help` correctly). Return the socket or None."""
     try:
         sock = socket.create_connection((HOST, BACKEND_PORT), timeout=2)
         # timeout=2 only bounds the connect; clear it so the serve-loop read blocks.
         sock.settimeout(None)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        _send(sock, {"plugin": PLUGIN})
         return sock
     except OSError:
         return None
@@ -150,10 +173,14 @@ def _backend_loop():
 
 
 def main():
+    global PLUGIN
+    if not PLUGIN:
+        PLUGIN = _detect_plugin()
     _setup_capture()
-    threading.Thread(target=_backend_loop, name="gef-mcp-backend", daemon=True).start()
-    print("[gef-mcp] backend started (Claude endpoint: http://{}:{}/mcp)".format(HOST, PORT))
-    print("[gef-mcp] note: pagination/pager disabled for output capture; "
+    threading.Thread(target=_backend_loop, name="gdb-mcp-backend", daemon=True).start()
+    print("[gdb-mcp] backend started, detected plugin: {} "
+          "(Claude endpoint: http://{}:{}/mcp)".format(PLUGIN, HOST, PORT))
+    print("[gdb-mcp] note: pagination/pager disabled for output capture; "
           "run `set pagination on` if you want paging at your own prompt")
 
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 #
-# broker.py - persistent gef-mcp broker. Run this ONCE in a terminal before
-#             opening Claude Code, and leave it running:
+# broker.py - persistent gdb-mcp broker (works with gef OR pwndbg, auto-detected).
+#             Run this ONCE in a terminal before opening Claude Code, and leave it
+#             running:
 #
 #       python3 broker.py
 #
@@ -15,16 +16,16 @@
 #                         gdb + gef ───┘   (source mcp.py to attach)
 #
 # Register with Claude Code once:
-#       claude mcp add --transport http gef http://127.0.0.1:9779/mcp
+#       claude mcp add --transport http gdb http://127.0.0.1:9779/mcp
 #
 # Tools exposed: execute(command), context(panes?), help(query?).
 #
 # Environment (must match mcp.py):
-#       GEF_MCP_HOST         (default 127.0.0.1)   - bind address; keep it local
-#       GEF_MCP_PORT         (default 9779)         - HTTP port Claude connects to
-#       GEF_MCP_BACKEND_PORT (default PORT+1)       - gdb <-> broker channel
-#       GEF_MCP_TIMEOUT      (default 300)          - per-command timeout, seconds
-#       GEF_MCP_KEEP_COLOR   (default 0)            - 1 to keep ANSI colors
+#       GDB_MCP_HOST         (default 127.0.0.1)   - bind address; keep it local
+#       GDB_MCP_PORT         (default 9779)         - HTTP port Claude connects to
+#       GDB_MCP_BACKEND_PORT (default PORT+1)       - gdb <-> broker channel
+#       GDB_MCP_TIMEOUT      (default 300)          - per-command timeout, seconds
+#       GDB_MCP_KEEP_COLOR   (default 0)            - 1 to keep ANSI colors
 
 import json
 import os
@@ -34,17 +35,17 @@ import threading
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HOST = os.environ.get("GEF_MCP_HOST", "127.0.0.1")
-PORT = int(os.environ.get("GEF_MCP_PORT", "9779"))
-BACKEND_PORT = int(os.environ.get("GEF_MCP_BACKEND_PORT", str(PORT + 1)))
-TIMEOUT = float(os.environ.get("GEF_MCP_TIMEOUT", "300"))
-KEEP_COLOR = os.environ.get("GEF_MCP_KEEP_COLOR", "0") == "1"
+HOST = os.environ.get("GDB_MCP_HOST", "127.0.0.1")
+PORT = int(os.environ.get("GDB_MCP_PORT", "9779"))
+BACKEND_PORT = int(os.environ.get("GDB_MCP_BACKEND_PORT", str(PORT + 1)))
+TIMEOUT = float(os.environ.get("GDB_MCP_TIMEOUT", "300"))
+KEEP_COLOR = os.environ.get("GDB_MCP_KEEP_COLOR", "0") == "1"
 # Cap one command's result so a huge dump (slub-dump -vv, kvmmap, big telescope)
 # can't flood the agent's context window.
-MAX_OUTPUT = int(os.environ.get("GEF_MCP_MAX_OUTPUT", "100000"))
+MAX_OUTPUT = int(os.environ.get("GDB_MCP_MAX_OUTPUT", "100000"))
 
-SERVER_NAME = "gef-mcp"
-SERVER_VERSION = "0.3.0"
+SERVER_NAME = "gdb-mcp"
+SERVER_VERSION = "0.4.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
@@ -55,34 +56,24 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # work the session and which command to reach for by goal. It does NOT repeat the
 # per-tool schemas; the `help` tool is the authoritative, live source of detail.
 INSTRUCTIONS = """\
-You are driving a LIVE GDB session running bata24/gef, a GEF fork specialized for \
-Linux kernel exploitation and CTF pwn. A human shares this exact session and may be \
-typing too; your commands and theirs run in the same gdb.
+You are driving a LIVE GDB session for binary exploitation / reverse engineering. A human shares this exact session and may be typing too; your commands and theirs run in the same gdb. A debugger extension is loaded -- usually gef (the bata24 fork, strong for Linux kernel pwn) or pwndbg -- and `execute` runs ANY of its commands.
 
-Tools: execute(command) runs ANY gef/gdb command and returns its text output (your \
-main tool); context(panes?) shows gef's context view; help(query?) with no query \
-lists the full command catalog by category, with a query gives one command's exact \
-syntax/options/examples. help is authoritative because gef self-documents — consult \
-it to discover commands or confirm flags before execute.
+Tools: execute(command) runs ANY gdb/extension command and returns its text output (your main tool); context(panes?) shows the context view (both gef and pwndbg have `context`); help(query?) with no query lists the loaded extension's full command catalog, with a query gives one command's exact syntax. help is authoritative -- consult it to discover commands or confirm flags before execute, since command names differ between gef and pwndbg.
 
-Workflow: when the inferior stops, call context first to orient. Run ONE command at \
-a time and read its output before the next. continue/run block until the target \
-stops again and hold gdb until then, so prefer setting a temporary breakpoint \
-(tbreak <where>) before continue rather than a bare continue/run, so you are \
-guaranteed to regain control. If a call returns "No gdb session is attached", the \
-human must run `source mcp.py` in their gdb.
+Workflow: when the inferior stops, call context first to orient. Run ONE command at a time and read its output before the next. continue/run block until the target stops again and hold gdb until then, so prefer `tbreak <where>` before continue rather than a bare continue/run, so you are guaranteed to regain control. If a call returns "No gdb session is attached", the human must run `source mcp.py` in their gdb.
 
-Routing by goal (pass these to execute; use help <cmd> for exact flags):
-- Orient at a stop: context · registers · dereference <addr> (alias telescope) · x/<n>x <addr>
-- Memory map & inspect: vmmap · xinfo <addr> · search-pattern <value> · slab-contains <addr>
-- Userland glibc heap: heap chunks · heap bins · heap-analysis-helper · tcachebins
-- Kernel base/symbols (kASLR, no symbols): kbase · kversion · ksymaddr-remote <name|addr> · ksymaddr-remote-apply
-- Kernel paging/phys (qemu-system/KGDB): kvmmap · pagewalk · v2p / p2v · xp <paddr> · page / virt2page / page2virt
-- Kernel allocators (slab/buddy): slub-dump · slab-dump · slub-tiny-dump · kmem-cache-alias · buddy-dump · vmalloc-dump
-- Kernel recon/state: kcurrent · kmagic · kchecksec · kconfig · kcmdline · syscall-table-view
-- System registers: registers · sysreg · msr · qreg
+Common commands (confirm exact names with help for the loaded extension):
+- Orient: context / registers (regs) / telescope (gef: dereference) <addr> / x/<n>x <addr>
+- Memory: vmmap / search-pattern (pwndbg: search) <value> / xinfo <addr>
+- Userland glibc heap: heap / bins / tcache  (gef: heap chunks, heap bins, tcachebins)
 
-Output is captured with the pager disabled, so you receive complete, color-free text.\
+If gef (bata24) is loaded -- Linux kernel exploitation routing:
+- Kernel base/symbols (kASLR): kbase / kversion / ksymaddr-remote <name|addr> / ksymaddr-remote-apply
+- Paging/phys (qemu-system/KGDB): kvmmap / pagewalk / v2p / p2v / xp <paddr> / page,virt2page,page2virt
+- Allocators (slab/buddy): slub-dump / slab-dump / slub-tiny-dump / slab-contains <addr> / buddy-dump / vmalloc-dump
+- Recon: kcurrent / kmagic / kchecksec / kconfig / syscall-table-view / sysreg / msr
+
+Output is captured with the pager disabled and truncated if very large -- narrow the command (smaller count/range) if you hit a truncation note.
 """
 
 
@@ -98,10 +89,11 @@ TOOLS = [
     {
         "name": "execute",
         "description": (
-            "Run any gef or gdb command in the live GDB session and return its "
-            "text output. Every gef feature (slub-dump, kbase, ksymaddr-remote, "
-            "pagewalk, vmmap, x/, telescope, search-pattern, info ...) is reachable "
-            "here. Call `help` first if unsure of a command's name or options."
+            "Run any gdb command, or any command of the loaded extension (gef or "
+            "pwndbg), in the live GDB session and return its text output. Every "
+            "feature (slub-dump, kbase, vmmap, telescope, search-pattern, heap, "
+            "x/, info ...) is reachable here. Call `help` first if unsure of a "
+            "command's name or options (names differ between gef and pwndbg)."
         ),
         "inputSchema": {
             "type": "object",
@@ -118,8 +110,8 @@ TOOLS = [
     {
         "name": "context",
         "description": (
-            "Show the gef context view (registers, stack, code, args, trace, ...) "
-            "for the current stop."
+            "Show the extension's context view (registers, stack, code, ...) for "
+            "the current stop. Works with gef and pwndbg."
         ),
         "inputSchema": {
             "type": "object",
@@ -138,10 +130,10 @@ TOOLS = [
     {
         "name": "help",
         "description": (
-            "Discover gef capabilities. With a query: that command's exact "
-            "syntax, options and examples (`help <query>`) — prefer this. With "
-            "no query: the entire command catalog (large; use only to browse "
-            "what exists)."
+            "Discover the loaded extension's capabilities (gef or pwndbg). With a "
+            "query: that command's exact syntax, options and examples "
+            "(`help <query>`) -- prefer this. With no query: the entire command "
+            "catalog (large; use only to browse what exists)."
         ),
         "inputSchema": {
             "type": "object",
@@ -157,7 +149,11 @@ TOOLS = [
 ]
 
 
-def tool_to_command(name, arguments):
+# Per-plugin command that lists the whole command catalog (for `help` with no query).
+_CATALOG_COMMAND = {"gef": "gef help", "pwndbg": "pwndbg", "gdb": "help"}
+
+
+def tool_to_command(name, arguments, plugin="gdb"):
     """Map a tool call to a single gdb command line. Return (command, error)."""
     arguments = arguments or {}
     if name == "execute":
@@ -170,7 +166,8 @@ def tool_to_command(name, arguments):
         return ("context " + panes if panes else "context"), None
     if name == "help":
         query = (arguments.get("query") or "").strip()
-        return ("help " + query if query else "gef help"), None
+        # `help <query>` is universal; the no-query catalog command is per-plugin.
+        return ("help " + query if query else _CATALOG_COMMAND.get(plugin, "help")), None
     return None, "unknown tool {!r}".format(name)
 
 
@@ -183,6 +180,7 @@ class Backend:
     def __init__(self, sock):
         self.sock = sock
         self.wlock = threading.Lock()
+        self.plugin = "gdb"  # updated by the gdb-side hello frame ("gef"/"pwndbg")
 
     def send(self, obj):
         data = (json.dumps(obj) + "\n").encode("utf-8")
@@ -214,10 +212,14 @@ class Registry:
                 if not line:
                     continue
                 try:
-                    reply = json.loads(line)
+                    frame = json.loads(line)
                 except ValueError:
                     continue
-                self._deliver(reply)
+                if "plugin" in frame:  # hello frame from the gdb side
+                    backend.plugin = frame["plugin"] or "gdb"
+                    log("gdb plugin: {}".format(backend.plugin))
+                    continue
+                self._deliver(frame)
         except OSError:
             pass
         finally:
@@ -275,6 +277,11 @@ class Registry:
                 return reply.get("output", ""), None
             return None, reply.get("error", "unknown gdb-side error")
 
+    def current_plugin(self):
+        """The active gdb's extension: 'gef', 'pwndbg', or 'gdb'."""
+        with self._lock:
+            return self._backends[-1].plugin if self._backends else "gdb"
+
 
 REGISTRY = Registry()
 
@@ -293,14 +300,14 @@ def _error(mid, code, message):
 
 def _dispatch_tool(name, arguments):
     """Return (text, is_error) for a tools/call."""
-    command, err = tool_to_command(name, arguments)
+    command, err = tool_to_command(name, arguments, REGISTRY.current_plugin())
     if err is not None:
         return "error: " + err, True
 
     output, run_err = REGISTRY.run(command)
     if run_err == "NO_BACKEND":
-        return ("No gdb session is attached. In a gdb session with gef loaded, "
-                "run:  source mcp.py"), True
+        return ("No gdb session is attached. In a gdb session with gef or pwndbg "
+                "loaded, run:  source mcp.py"), True
     if run_err == "TIMEOUT" or (run_err and run_err.startswith("timeout")):
         return ("timeout: `{}` did not finish within {:g}s. If this was continue/run, "
                 "the inferior is still running and is holding gdb's main thread, so "
@@ -434,7 +441,7 @@ def main():
 
     url = "http://{}:{}/mcp".format(HOST, PORT)
     log("listening for Claude on {}  (backend channel :{})".format(url, BACKEND_PORT))
-    log("register once:  claude mcp add --transport http gef {}".format(url))
+    log("register once:  claude mcp add --transport http gdb {}".format(url))
     log("waiting for gdb (source mcp.py). Ctrl-C to stop.")
     try:
         httpd.serve_forever()
