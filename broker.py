@@ -63,7 +63,7 @@ Tools: execute(command) runs ANY gdb/extension command and returns its text outp
 Workflow: when the inferior stops, call context first to orient. Run ONE command at a time and read its output before the next. continue/run block until the target stops again and hold gdb until then, so prefer `tbreak <where>` before continue rather than a bare continue/run, so you are guaranteed to regain control. If a call returns "No gdb session is attached", the human must run `source mcp.py` in their gdb.
 
 Common commands (confirm exact names with help for the loaded extension):
-- Orient: context / registers (regs) / telescope (gef: dereference) <addr> / x/<n>x <addr>
+- Orient: context / registers (regs) / telescope <addr> / x/<n>x <addr>
 - Memory: vmmap / search-pattern (pwndbg: search) <value> / xinfo <addr>
 - Userland glibc heap: heap / bins / tcache  (gef: heap chunks, heap bins, tcachebins)
 
@@ -119,10 +119,10 @@ TOOLS = [
                 "panes": {
                     "type": "string",
                     "description": "Optional space-separated panes, e.g. 'regs stack'. "
-                                   "Use names verbatim from: legend regs stack code "
-                                   "mem_access args source mem_watch trace threads extra "
-                                   "(an unknown name fails the whole call). "
-                                   "Empty = full context.",
+                                   "Pane names differ between gef and pwndbg; run "
+                                   "`help context` for the loaded extension to see them "
+                                   "(unknown names are rejected by gef but silently "
+                                   "skipped by pwndbg). Empty = full context.",
                 },
             },
         },
