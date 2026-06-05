@@ -1,104 +1,104 @@
-# gdb-mcp — Hướng dẫn cài đặt trên máy mới
+# gdb-mcp — Install guide
 
-Cho phép một AI agent (Claude Code) điều khiển một phiên GDB đang chạy **gef hoặc
-pwndbg** (tự nhận diện), trong khi bạn vẫn gõ tay bình thường ở cùng phiên gdb đó.
-Mạnh cho **Linux kernel exploit / CTF pwn** khi dùng gef (bata24).
+Let an AI agent (Claude Code) drive a live GDB session running **gef or pwndbg**
+(auto-detected) while you keep using the same gdb prompt. Strong for Linux kernel
+exploitation / CTF pwn when gef (bata24) is loaded.
 
-## Kiến trúc
+## Architecture
 
 ```
-Claude Code ──HTTP :9779──> broker.py (thường trú, chạy 1 lần/khởi động máy)
+Claude Code ──HTTP :9779──> broker.py (persistent, run once per boot)
                                 ▲ :9780
-              gdb + gef/pwndbg ─┘   (mỗi phiên gdb: `source mcp.py` để gắn vào)
+              gdb + gef/pwndbg ─┘   (each gdb session: `source mcp.py` to attach)
 ```
 
-- `broker.py`: tiến trình thường trú. Giữ endpoint MCP ổn định → Claude kết nối **một
-  lần**, không phải reconnect dù gdb tắt/mở liên tục.
-- `mcp.py`: source trong gdb; tự dò gef/pwndbg rồi gắn phiên đó vào broker.
+- `broker.py`: persistent process. Owns the stable MCP endpoint, so Claude connects
+  **once** and never has to reconnect even as you restart gdb.
+- `mcp.py`: sourced in gdb; auto-detects gef/pwndbg and attaches the session to the broker.
 
 ---
 
-## 0. Yêu cầu
+## 0. Requirements
 
-| Thành phần | Ghi chú |
+| Component | Notes |
 |---|---|
-| **GDB ≥ 9.2** có Python | `gdb --version`. |
-| **Python 3.6+** | Cho broker. Chỉ thư viện chuẩn — **không cần pip install gì**. |
-| **gef HOẶC pwndbg** | Đã load trong gdb. Tool tự nhận diện. (gef: https://github.com/bata24/gef · pwndbg: https://github.com/pwndbg/pwndbg) |
+| **GDB ≥ 9.2** with Python | `gdb --version`. |
+| **Python 3.6+** | For the broker. Standard library only — **nothing to `pip install`**. |
+| **gef OR pwndbg** | Loaded in gdb. Auto-detected. (gef: https://github.com/bata24/gef · pwndbg: https://github.com/pwndbg/pwndbg) |
 | **Claude Code CLI** | `claude --version` |
-| 2 file của tool | `broker.py`, `mcp.py` |
+| The two tool files | `broker.py`, `mcp.py` |
 
-> broker chạy bằng **python3 hệ thống**; `mcp.py` chạy bằng **python nhúng trong gdb**.
-> Hai cái độc lập, nói chuyện qua TCP localhost — không cần trùng phiên bản.
+> The broker runs under your **system python3**; `mcp.py` runs under **gdb's embedded
+> python**. They are independent and talk over a local TCP port — versions need not match.
 
 ---
 
-## 1. Lấy mã nguồn
+## 1. Get the source
 
-**Tool gdb-mcp chỉ gồm 2 file: `broker.py` + `mcp.py`.** gef/pwndbg là *prerequisite*
-riêng — bạn đã có sẵn cái nào thì dùng cái đó, tool tự nhận.
+**The gdb-mcp tool is just two files: `broker.py` + `mcp.py`.** gef/pwndbg are a separate
+prerequisite — whichever you already use, the tool detects it.
 
 ```bash
 mkdir -p ~/tools/gdb-mcp && cd ~/tools/gdb-mcp
-# chép broker.py và mcp.py vào đây
+# copy broker.py and mcp.py here
 export GDBMCP=~/tools/gdb-mcp
 ```
 
 ---
 
-## 2. Đăng ký với Claude Code (LÀM 1 LẦN DUY NHẤT)
+## 2. Register with Claude Code (ONE TIME)
 
-Dùng **user scope** (`-s user`) để hiện ở `/mcp` tại **mọi thư mục**:
+Use **user scope** (`-s user`) so `gdb` shows up in `/mcp` from **any directory**:
 
 ```bash
 claude mcp add -s user --transport http gdb http://127.0.0.1:9779/mcp
 ```
 
-Kiểm tra: `claude mcp get gdb` → `Scope: User config (available in all your projects)`.
+Check: `claude mcp get gdb` → `Scope: User config (available in all your projects)`.
 
-> ❗ Lỡ đăng ký local scope thì chỉ hiện ở 1 thư mục. Sửa:
-> `claude mcp remove gdb -s local` rồi chạy lại lệnh add `-s user` ở trên.
+> ❗ If you accidentally register it in local scope it only shows in one directory. Fix:
+> `claude mcp remove gdb -s local`, then re-run the `-s user` add above.
 
 ---
 
-## 3. Dùng mỗi ngày
+## 3. Daily use
 
-### 3a. Chạy broker (1 lần sau khi bật máy, để yên)
+### 3a. Start the broker (once per boot, leave it running)
 ```bash
 python3 $GDBMCP/broker.py
 ```
-Thấy `listening for Claude on http://127.0.0.1:9779/mcp ... waiting for gdb`.
+You should see `listening for Claude on http://127.0.0.1:9779/mcp ... waiting for gdb`.
 
-### 3b. Mở Claude Code → `/mcp` thấy `gdb ✓ Connected`
-Thứ tự đúng: **broker chạy TRƯỚC khi mở Claude**. Nếu Claude mở sẵn rồi mới chạy
-broker → vào `/mcp` chọn `gdb` → **Reconnect**.
+### 3b. Open Claude Code → `/mcp` shows `gdb ✓ Connected`
+Correct order: **start the broker BEFORE opening Claude**. If Claude is already open and
+you start the broker afterward → open `/mcp`, select `gdb` → **Reconnect**.
 
-### 3c. Trong mỗi phiên gdb, gắn vào broker
-Đã có gef/pwndbg chạy sẵn thì chỉ cần **một dòng** ở prompt:
+### 3c. In each gdb session, attach to the broker
+If gef/pwndbg is already loaded, it's a **single line** at the prompt:
 ```gdb
-(gdb) source /đường/dẫn/mcp.py
+(gdb) source /path/to/mcp.py
 ```
-Broker in `gdb attached` + `gdb plugin: gef`/`pwndbg`. Xong — AI điều khiển được, bạn
-vẫn gõ tay bình thường.
+The broker prints `gdb attached` and `gdb plugin: gef`/`pwndbg`. Done — the AI can drive
+it while you keep typing normally.
 
-> Mở gdb từ đầu: `gdb -q <target> -ex "source /đường/dẫn/mcp.py"` (gdb đã tự load
-> gef/pwndbg qua `.gdbinit` của bạn).
+> Starting gdb from scratch: `gdb -q <target> -ex "source /path/to/mcp.py"`
+> (gdb already loads gef/pwndbg via your `.gdbinit`).
 
 ---
 
-## 4. Tiện ích tuỳ chọn
+## 4. Optional conveniences
 
-**Tự động source mcp.py mỗi lần mở gdb** — thêm vào `~/.gdbinit` (sau khi đã load gef/pwndbg):
+**Auto-source mcp.py on every gdb start** — add to `~/.gdbinit` (after gef/pwndbg loads):
 ```
 source /home/USER/tools/gdb-mcp/mcp.py
 ```
 
-**Tự động chạy broker khi đăng nhập** — chọn 1:
-- Thêm vào `~/.bashrc`/`~/.zshrc`:
+**Auto-start the broker on login** — pick one:
+- Add to `~/.bashrc`/`~/.zshrc`:
   ```bash
   pgrep -f "broker.py" >/dev/null || (python3 $GDBMCP/broker.py >/tmp/gdb-mcp-broker.log 2>&1 &)
   ```
-- Hoặc systemd user service (`~/.config/systemd/user/gdb-mcp.service`):
+- Or a systemd user service (`~/.config/systemd/user/gdb-mcp.service`):
   ```ini
   [Unit]
   Description=gdb-mcp broker
@@ -114,55 +114,55 @@ source /home/USER/tools/gdb-mcp/mcp.py
 
 ---
 
-## 5. Biến môi trường (đặt TRƯỚC khi chạy broker và gdb — phải khớp nhau)
+## 5. Environment variables (set them BEFORE starting the broker and gdb — keep them in sync)
 
-| Biến | Mặc định | Ý nghĩa |
+| Variable | Default | Meaning |
 |---|---|---|
-| `GDB_MCP_HOST` | `127.0.0.1` | Địa chỉ bind. **Giữ localhost** (đây là quyền điều khiển debugger). |
-| `GDB_MCP_PORT` | `9779` | Cổng HTTP Claude kết nối. |
-| `GDB_MCP_BACKEND_PORT` | `PORT+1` (9780) | Cổng kênh gdb↔broker. |
-| `GDB_MCP_TIMEOUT` | `300` | Timeout mỗi lệnh (giây). |
-| `GDB_MCP_MAX_OUTPUT` | `100000` | Cắt output 1 lệnh (ký tự) để khỏi ngốn context của AI. |
-| `GDB_MCP_KEEP_COLOR` | `0` | `1` = giữ màu ANSI. |
-| `GDB_MCP_PLUGIN` | *(auto)* | Ép `gef`/`pwndbg`/`gdb` thay vì tự dò. |
+| `GDB_MCP_HOST` | `127.0.0.1` | Bind address. **Keep it local** — this is debugger control. |
+| `GDB_MCP_PORT` | `9779` | HTTP port Claude connects to. |
+| `GDB_MCP_BACKEND_PORT` | `PORT+1` (9780) | gdb ↔ broker channel. |
+| `GDB_MCP_TIMEOUT` | `300` | Per-command timeout (seconds). |
+| `GDB_MCP_MAX_OUTPUT` | `100000` | Cap one command's output (chars) so a huge dump can't flood the AI's context. |
+| `GDB_MCP_KEEP_COLOR` | `0` | `1` keeps ANSI colors. |
+| `GDB_MCP_PLUGIN` | *(auto)* | Force `gef`/`pwndbg`/`gdb` instead of auto-detect. |
 
-Đổi cổng thì đặt cùng giá trị cho cả broker, gdb, và URL khi `claude mcp add`.
+If you change the port, set the same value for the broker, gdb, and the `claude mcp add` URL.
 
 ---
 
-## 6. Kiểm tra nhanh không cần Claude
+## 6. Quick check without Claude
 
 ```bash
-# broker đang chạy + gdb đã source mcp.py, rồi:
+# broker running + gdb has sourced mcp.py, then:
 curl -s -H Content-Type:application/json -X POST http://127.0.0.1:9779/mcp \
  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":{"command":"context regs"}}}' \
  | python3 -c 'import sys,json;print(json.load(sys.stdin)["result"]["content"][0]["text"])'
 ```
-Ra bảng thanh ghi = toàn tuyến hoạt động.
+A register dump means the whole path works.
 
 ---
 
-## 7. Khắc phục sự cố
+## 7. Troubleshooting
 
-| Triệu chứng | Cách xử lý |
+| Symptom | Fix |
 |---|---|
-| `/mcp` không thấy `gdb` | Đăng ký nhầm local scope → đổi sang `-s user` (mục 2). Rồi **thoát+mở lại Claude**. |
-| `gdb` hiện nhưng **failed** | Broker chưa chạy → `python3 broker.py`, rồi `/mcp` → Reconnect. |
-| Tool báo "No gdb session is attached" | Broker chạy nhưng chưa có gdb → vào gdb `source mcp.py`. |
-| `cannot bind ... 9779/9780` | Đã có broker khác / cổng bận → kill cái cũ hoặc đổi `GDB_MCP_PORT`. |
-| `continue`/`run` làm AI treo tới timeout | Bản chất: lệnh chặn main thread gdb. Đặt `tbreak` trước khi continue; hoặc Ctrl-C trong gdb để giành lại quyền. |
+| `/mcp` doesn't show `gdb` | Registered in local scope → switch to `-s user` (section 2), then quit + reopen Claude (config is read at startup). |
+| `gdb` shows but **failed** | Broker not running → `python3 broker.py`, then `/mcp` → Reconnect. |
+| Tool returns "No gdb session is attached" | Broker is up but no gdb attached → run `source mcp.py` in gdb. |
+| `cannot bind ... 9779/9780` | Another broker / port in use → kill the old one or change `GDB_MCP_PORT`. |
+| `continue`/`run` hangs the AI until timeout | Inherent: a blocking command holds gdb's main thread. Set a `tbreak` before continue, or press Ctrl-C in gdb to regain control. |
 
 ---
 
-## Tóm tắt 30 giây
+## 30-second summary
 
 ```bash
-# 1 lần/máy:
+# once per machine:
 claude mcp add -s user --transport http gdb http://127.0.0.1:9779/mcp
 
-# 1 lần/khởi động máy:
+# once per boot:
 python3 broker.py &
 
-# mỗi phiên gdb (gef hoặc pwndbg đã load):
+# each gdb session (gef or pwndbg loaded):
 (gdb) source /path/to/mcp.py
 ```
