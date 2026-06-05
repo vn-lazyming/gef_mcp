@@ -8,6 +8,10 @@ while you keep using the same gdb prompt. The extension (gef/pwndbg) is auto-det
 Claude Code ──HTTP──> broker.py ──> gdb + gef/pwndbg   (source mcp.py to attach)
 ```
 
+**Supported:** [gef](https://github.com/bata24/gef) (bata24 fork) and
+[pwndbg](https://github.com/pwndbg/pwndbg), auto-detected. Other GDB extensions
+aren't tested yet.
+
 ## Quick start
 
 ```bash
